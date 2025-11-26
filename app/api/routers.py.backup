@@ -1,0 +1,731 @@
+from typing import Literal
+from fastapi import APIRouter, Query, File, UploadFile, HTTPException, Depends
+from tortoise.exceptions import DoesNotExist
+from fastapi import Path
+from app.core.config import s3_client, S3_BUCKET_NAME
+from app.pydantic.masterPydantic.labelPydantic import *
+from app.pydantic.masterPydantic.priorityPydantic import *
+from app.pydantic.masterPydantic.tiketstatusPydantic import *
+from app.pydantic.masterPydantic.userPydantic import *
+from app.pydantic.masterPydantic.itemPydantic import *
+from app.pydantic.masterPydantic.searchtiketPydantic import *
+from app.pydantic.SuratPydantic import *
+from app.pydantic.MemoPydantic import *
+from app.model.masterModel.priorityModel import *
+from app.model.masterModel.kategoriModel import *
+from app.model.masterModel.rolesModel import *
+from app.model.masterItem.itemModels import *
+from app.api.auth.authMiddleware import *
+from app.api.item.itemEntity import *
+from app.api.admin.adminEntity import *
+from app.api.master.areasEntity import *
+from app.api.users.userEntity import *
+from app.api.pic.picEntity import *
+from app.api.formTicket.formTicketEntity import *
+from app.api.comments.commentEntity import *
+from app.api.chats.chatsEntity import *
+
+router = APIRouter()
+
+#@router.get("/me", tags=["Authentikasi"])
+#async def get_me(request: Request):
+#    user_id = request.headers.get("X-User-ID")
+#    email = request.headers.get("X-User-Email")
+
+#    if not user_id:
+#        raise HTTPException(status_code=401, detail="Unauthorized")
+
+#    user = await User.get_or_none(clerk_id=user_id)
+#    if not user:
+#        user = await User.create(clerk_id=user_id, email=email)
+
+#    return {"clerk_id": user.clerk_id, "email": user.email}
+
+@router.get("/auth", tags=["Auth"])
+def get_authenticated_user(email: str = Depends(verify_clerk_token_header)):
+    return {"message": "Authenticated", "email": email}
+
+@router.get("/get-me", tags=["Auth"])
+async def profile(user_info: dict = Depends(get_current_user)):
+    return {"user": user_info}
+
+@router.get("/tickets/search", response_model=list[TicketOut])
+async def search_tickets_by_suffix(search: str, user_info: dict = Depends(get_current_user)):
+    tickets = await Ticket.filter(number_ticket__endswith=search).select_related(
+        "ticket_status", "priority", "item_info"
+    )
+    result = []
+    for ticket in tickets:
+        result.append({
+            "id": ticket.id,
+            "number_ticket": ticket.number_ticket,
+            "name": ticket.name,
+            "contact": ticket.contact_number,
+            "description": ticket.description,
+            "location": ticket.location,
+            "priority_id": ticket.priority.status_name if ticket.priority else None,
+            "ticket_status": ticket.ticket_status.kategori_name if ticket.ticket_status else None,
+            "created_at": ticket.created_at,
+        })
+
+    return result
+
+@router.post("/tickets/{ticket_id}/open")
+async def open_tiket(ticket_id: int):
+    return await open_ticket_service(ticket_id)
+
+@router.post("/tickets/{ticket_id}/hold")
+async def hold_ticket(ticket_id: int):
+    return await hold_ticket_service(ticket_id)
+
+#adminForm
+@router.put("/users/{ticket_id}/close", tags = ["Admin"])
+async def close_ticketuser_endpoint(ticket_id: int, user_info: dict = Depends(get_current_user)):
+    return await close_ticketuser_service(ticket_id)
+
+@router.post("/assign_pics/{ticket_id}", tags = ["Admin"])
+async def assign_pics_endpoint(ticket_id: int, request: AssignMultiplePicsRequest, user_info: dict = Depends(get_current_user)):
+    return await assign_pics_service(ticket_id, request.users_roles, request.new_priority_id, request.new_label_id)
+
+@router.get("/tickets/{ticket_id}", tags = ["Admin"])
+async def get_ticketadmin_endpoint(ticket_id: int, user_info: dict = Depends(get_current_user)):
+    return await get_ticket_service(ticket_id)
+
+@router.get("/tickets", response_model=dict, tags=["Admin"])
+async def get_allform_tickets(
+    search: str = Query(None),
+    skip: int = 0,
+    limit: int = 10,
+    order_by: Literal["asc", "desc"] = Query("asc"),
+    kategori_id: Optional[int] = Query(None),
+    label_id: Optional[int] = Query(None),
+    user_info: dict = Depends(get_current_user)
+):
+    return await get_all_tickets_service(
+        search=search,
+        skip=skip,
+        limit=limit,
+        order_by=order_by,
+        kategori_id=kategori_id,
+        label_id=label_id
+    )
+
+#@router.get("/tickets", response_model=dict, tags = ["Admin"])
+#async def get_allform_tickets(skip: int = 0, limit: int = 10, order_by: Literal["asc", "desc"] = Query("asc")):
+#    return await get_all_tickets_service(skip=skip, limit=limit, order_by=order_by)
+
+@router.post("/{ticket_id}/close", tags=["Admin"])
+async def close_ticket(ticket_id: int, user_id: int, user_info: dict = Depends(get_current_user)):
+    ticket_pic = await TicketPic.get_or_none(ticket_id=ticket_id, user_id=user_id)
+    if not ticket_pic:
+        raise HTTPException(status_code=404, detail="Ticket PIC not found")
+    ticket_pic.is_closed = True
+    ticket_pic.closed_at = datetime.utcnow()
+    await ticket_pic.save()
+    return {"message": "Ticket successfully closed", "ticket_id": ticket_id, "user_id": user_id}
+
+#masterGP
+@router.post("/master-gp/created", response_model=MasterGPOut, tags=["Master"])
+async def create_master_gp(data: MasterGPCreate, user_info: dict = Depends(get_current_user)):
+    obj = await MasterGP.create(**data.dict())
+    return obj
+
+@router.get("/master-gp/get-all", response_model=List[MasterGPOut], tags=["Master"])
+async def get_all_master_gp():
+    return await MasterGP.all()
+
+@router.get("/master-gp/{id}", response_model=MasterGPOut, tags=["Master"])
+async def get_master_gp(id: int):
+    obj = await MasterGP.get_or_none(id=id)
+    if not obj:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return obj
+
+@router.put("/master-gp/{id}", response_model=MasterGPOut, tags=["Master"])
+async def update_master_gp(id: int, data: MasterGPUpdate):
+    obj = await MasterGP.get_or_none(id=id)
+    if not obj:
+        raise HTTPException(status_code=404, detail="Item not found")
+    await obj.update_from_dict(data.dict(exclude_unset=True))
+    await obj.save()
+    return obj
+
+#Lembur
+@router.get("/lembur/{lembur_id}", response_model=LemburOut, tags=["Lembur"])
+async def get_lembur_by_id(lembur_id: int):
+    lembur = await Lembur.filter(id=lembur_id).first()
+    if not lembur:
+        raise HTTPException(status_code=404, detail="Lembur not found")
+    return lembur
+
+@router.get("/lembur", response_model=List[LemburOut], tags=["Lembur"])
+async def get_all_lembur(
+    order: Optional[str] = Query("asc", regex="^(asc|desc)$"),
+    skip: int = 0,
+    limit: int = 10,
+):
+    if order == "asc":
+        queryset = Lembur.all().order_by("id")
+    else:
+        queryset = Lembur.all().order_by("-id")
+
+    lembur_list = await queryset.offset(skip).limit(limit)
+    return lembur_list
+
+@router.post("/multi-created/lembur", tags=["Lembur"])
+async def create_lembur_bulk(items: List[LemburCreate]):
+    try:
+        result = await create_multiple_lembur(items)
+        return result
+    except HTTPException as e:
+        raise e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+#PreOrders
+@router.get("/get-all/pre-orders", response_model=List[PreOrderResponse], tags=["PreOrders"])
+async def get_all_preorders():
+    return await PreOrder.all().order_by("-id")
+
+@router.get("/get-preorder/{preorder_id}", response_model=PreOrderResponse, tags=["PreOrders"])
+async def get_preorder(preorder_id: int):
+    preorder = await PreOrder.get_or_none(id=preorder_id)
+    if not preorder:
+        raise HTTPException(status_code=404, detail="PreOrder not found")
+    return preorder
+
+@router.post("/multi-created/pre-order", response_model=List[PreOrderResponse], tags=["PreOrders"])
+async def create_preorders(payload: PreOrderBatchCreate):
+    await PreOrder.bulk_create([PreOrder(**item.dict()) for item in payload.data])
+    result = await PreOrder.all().order_by("-id").limit(len(payload.data))
+    return result
+
+#sortBy
+@router.get("/sort-status", tags=["SortBy"])
+async def get_priorities(
+    order_by: Literal["asc", "desc"] = Query("asc"),
+    skip: int = 0,
+    limit: int = 10
+):
+    query = PriorityStatus.all()
+    total = await query.count()
+    if order_by == "asc":
+        query = query.order_by("status_name")
+    else:
+        query = query.order_by("-status_name")
+
+    priorities = await query.offset(skip).limit(limit)
+    return {
+        "total": total,
+        "items": [{"id": p.id, "status_name": p.status_name} for p in priorities]
+    }
+
+@router.get("/sort-created", response_model=PaginatedResponse, tags=["SortBy"])
+async def get_tickets(
+    order_by: Literal["asc", "desc"] = Query("desc"),
+    skip: int = 0,
+    limit: int = 10
+):
+    query = Ticket.filter(flag_del=False).prefetch_related("ticket_status", "priority", "item_info")
+    total = await query.count()
+
+    if order_by == "asc":
+        query = query.order_by("created_at")
+    else:
+        query = query.order_by("-created_at")
+
+    tickets = await query.offset(skip).limit(limit)
+
+    result = [TicketOut.from_orm(t) for t in tickets]
+
+    return {
+        "total": total,
+        "items": result
+    }
+
+@router.get("/sort-labels", response_model=PaginatedResponse, tags=["SortBy"])
+async def get_ticket_labels(
+    order_by: Literal["asc", "desc"] = Query("desc"),
+    skip: int = 0,
+    limit: int = 10
+):
+    order_by_clause = "label__name" if order_by == "asc" else "-label__name"
+    query = TicketLabel.all().prefetch_related("label")
+    total = await query.count()
+    ticket_labels = await query.order_by(order_by_clause).offset(skip).limit(limit)
+    result = [TicketLabelResponse.from_orm(label) for label in ticket_labels]
+
+    return {
+        "total": total,
+        "items": result
+    }
+
+#memo
+@router.get("/memo-penghapusan/get-all", response_model=MemoListResponse, tags=["Memo Penghapusan"])
+async def get_all_memos(skip: int = 0, limit: int = 10):
+    total = await Memo.all().count()
+    memos = await Memo.all().offset(skip).limit(limit)
+    return {
+        "total": total,
+        "items": memos
+    }
+
+@router.get("/memo-penghapusan/{memo_id}", response_model=MemoOut, tags=["Memo Penghapusan"])
+async def get_memo_by_id(memo_id: int):
+    memo = await Memo.get_or_none(id=memo_id)
+    if not memo:
+        raise HTTPException(status_code=404, detail="Memo not found")
+    return memo
+
+@router.post("/memo-penghapusan/insert-multiple", tags=["Memo Penghapusan"])
+async def bulk_create_memo(items: List[MemoCreate]):
+    return await create_multiple_memo(items)
+
+#suratjalan
+@router.get("/surat-jalan/get-all", response_model=SuratJalanListOut, tags=["Surat Jalan"])
+async def get_all_surat_jalan(skip: int = 0, limit: int = 10):
+    try:
+        total_count = await SuratJalan.all().count()
+        surat_list = await SuratJalan.all().order_by("created_at").offset(skip).limit(limit)
+        return {
+            "total": total_count,
+            "skip": skip,
+            "limit": limit,
+            "data": surat_list
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error fetching data: {str(e)}")
+
+@router.get("/surat-jalan/{surat_jalan_id}", response_model=SuratJalanResponse, tags=["Surat Jalan"])
+async def get_surat_jalan(surat_jalan_id: int):
+    try:
+        surat_jalan = await SuratJalan.get(id=surat_jalan_id)
+        return surat_jalan
+    except DoesNotExist:
+        raise HTTPException(status_code=404, detail="Surat Jalan not found")
+
+@router.post("/surat-jalan/insert-multiple", tags=["Surat Jalan"])
+async def insert_multiple_surat_jalan(items: List[SuratJalanCreate]):
+    try:
+        result = await create_multiple_surat_jalan(items)
+        return result
+    except HTTPException as e:
+        raise e
+
+#masterItem
+@router.post("/satuan/create-satuan", response_model=SatuanResponse, tags=["Master"])
+async def create_satuan_route(satuan: SatuanCreate):
+    satuan_obj = await create_satuan(satuan.nama)
+    return satuan_obj
+
+@router.get("/satuan/get-all-satuan", response_model=list[SatuanResponse], tags=["Master"])
+async def get_all_satuan_route():
+    satuan_list = await get_all_satuan()
+    return satuan_list
+
+@router.get("/satuan/{satuan_id}", response_model=SatuanResponse, tags=["Master"])
+async def read_satuan_route(satuan_id: int):
+    satuan = await get_satuan_by_id(satuan_id)
+    if satuan is None:
+        raise HTTPException(status_code=404, detail="Satuan not found")
+    return satuan
+
+@router.put("/satuan-put/{satuan_id}", response_model=SatuanResponse, tags=["Master"])
+async def update_satuan_route(satuan_id: int, satuan: SatuanCreate):
+    satuan_obj = await update_satuan(satuan_id, satuan.nama)
+    if satuan_obj is None:
+        raise HTTPException(status_code=404, detail="Satuan not found")
+    return satuan_obj
+
+@router.post("/item/created-item", response_model=ItemOut, tags=["Master"])
+async def create(data: ItemCreate):
+    return await create_item(data)
+
+@router.get("/item/get-all-item", response_model=list[ItemOut], tags=["Master"])
+async def get_all():
+    return await get_all_items()
+
+@router.get("/item/{item_id}", response_model=ItemOut, tags=["Master"])
+async def get_one(item_id: int):
+    item = await get_item_by_id(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return item
+
+@router.put("/item/{item_id}", response_model=ItemOut, tags=["Master"])
+async def update(item_id: int, data: ItemUpdate):
+    item = await update_item(item_id, data)
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return item
+
+#default
+@router.get("/list", tags=["Role"])
+async def get_allform_tickets():
+    return await get_all_ticketsform_service()
+
+@router.post("/{ticket_id}/upload", tags=["Multiple Upload"])
+async def upload_files(ticket_id: int, files: List[UploadFile] = File(...)):
+    return await upload_ticket_attachments(ticket_id, files)
+
+@router.get("/{ticket_id}/attachments", response_model=List[TicketAttachmentOut], tags = ["Multiple Upload"])
+async def get_attachments(ticket_id: int):
+    return await get_ticket_attachments(ticket_id)
+
+@router.post("/chat/message", tags = ["Chats"])
+async def send_message(request: ChatMessageCreate):
+    return await send_message_service(request)
+
+@router.get("/chat/conversation/{sender_id}/{receiver_id}", tags = ["Chats"])
+async def get_conversation(sender_id: int, receiver_id: int):
+    return await get_conversation_service(sender_id, receiver_id)
+
+@router.post("/{ticket_number}/comment", tags = ["Comments"])
+async def add_comment(ticket_number: str, request: CommentCreate):
+    return await add_comment_service(ticket_number, request)
+
+@router.get("/{ticket_number}/comments", tags = ["Comments"])
+async def get_comments(ticket_number: str):
+    return await get_comments_service(ticket_number)
+
+@router.put("/comment/{comment_id}", tags = ["Comments"])
+async def update_comment(comment_id: int, request: CommentUpdate):
+    return await update_comment_service(comment_id, request)
+
+#@router.put("/ticket/close/{ticket_id}/{user_id}", response_model=Dict[str, str], tags = ["PIC"])
+#async def close_ticketpic_endpoint(ticket_id: int, user_id: int):
+#    return await close_ticketpic_service(ticket_id, user_id)
+
+#@router.get("/pic/{ticket_id}", tags = ["PIC"])
+#async def get_ticketpic_endpoint(ticket_id: int):
+#    return await get_ticketpic_service(ticket_id)
+
+#@router.get("/pic/", tags = ["PIC"])
+#async def get_ticketspic_endpoint(skip: int = 0, limit: int = 10, email: str = None):
+#    return await get_all_ticketspic_service(skip=skip, limit=limit, email=email)
+
+#@router.put("/users/{ticket_id}/close", tags = ["Admin"])
+#async def close_ticketuser_endpoint(ticket_id: int):
+#    return await close_ticketuser_service(ticket_id)
+
+#@router.get("/users/{ticket_id}", tags = ["Users"])
+#async def get_ticketuser_endpoint(ticket_id: int):
+#    return await get_ticketuser_service(ticket_id)
+
+#@router.get("/users/", tags = ["Users"])
+#async def get_tickets_endpoint(skip: int = 0, limit: int = 10, email: str = Query(None)):
+#    return await get_all_ticketsuser_service(skip=skip, limit=limit, email=email)
+
+#masterUser
+@router.get("/users-master/{user_id}", response_model=UserOutDetail, tags=["Master"])
+async def get_user(user_id: int):
+    user = await User.get_or_none(id=user_id)\
+        .prefetch_related("role", "sub_role__role", "user_areas__area")
+
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    return UserOutDetail(
+        id=user.id,
+        email=user.email,
+        name=user.name,
+        role=user.role.role_name if user.role else "Tidak ada Role",
+        sub_role=user.sub_role.sub_role_name if user.sub_role else None,
+        areas=[ua.area.area_name for ua in user.user_areas]
+    )
+
+@router.get("/users-master-detail", response_model=List[UserOutDetail], tags=["Master"])
+async def get_all_users_detail():
+    users = await User.all().prefetch_related("role", "sub_role", "user_areas__area")
+
+    results = []
+    for user in users:
+        role_name = user.role.role_name if user.role else None
+        sub_role_name = user.sub_role.sub_role_name if user.sub_role else None
+        areas = [ua.area.area_name for ua in user.user_areas]
+
+        user_dict = {
+            "id": user.id,
+            "email": user.email,
+            "name": user.name,
+            "role": role_name,
+            "sub_role": sub_role_name,
+            "areas": areas
+        }
+        results.append(user_dict)
+
+    return results
+
+@router.post("/users-master/created-users", tags=["Master"])
+async def create_user(user_data: UserCreate):
+    existing_user = await User.get_or_none(email=user_data.email)
+    if existing_user:
+        raise HTTPException(status_code=400, detail="User with this email already exists.")
+
+    user = await User.create(
+        email=user_data.email,
+        name=user_data.name,
+        role_id=user_data.role_id,
+        sub_role_id=user_data.sub_role_id
+    )
+
+    for area_id in user_data.area_ids:
+        await UserArea.create(user=user, area_id=area_id)
+
+    return {"message": "User created successfully", "user_id": user.id}
+
+@router.put("/users-master/{user_id}", tags=["Master"])
+async def update_user(user_id: int, user_data: UserUpdate):
+    user = await User.get_or_none(id=user_id).prefetch_related("user_areas")
+
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    user.name = user_data.name or user.name
+    user.role_id = user_data.role_id or user.role_id
+    user.sub_role_id = user_data.sub_role_id or user.sub_role_id
+    await user.save()
+
+    if user_data.area_ids is not None:
+        await UserArea.filter(user_id=user.id).delete()
+        for area_id in user_data.area_ids:
+            await UserArea.create(user=user, area_id=area_id)
+
+    return {"message": "User updated successfully", "user_id": user.id}
+
+#userForm
+#@router.put("/ticket/close/{ticket_id}/{user_id}", response_model=Dict[str, str], tags = ["PIC"])
+#async def close_ticketadmin_endpoint(ticket_id: int, user_id: int):
+#    return await close_ticketadmin_service(ticket_id, user_id)
+
+@router.post("/FormTicket", tags = ["Form Ticket"])
+async def create_ticket(
+    email: str = Form(...),
+    name: str = Form(...),
+    contact_number: str = Form(...),
+    issue: str = Form(...),
+    description: str = Form(...),
+    location: str = Form(...),
+    ticket_status_id: Optional[int] = Form(None),
+    priority_id: Optional[int] = Form(None),
+    label: Optional[int] = Form(None),
+    flag_del: bool = Form(False),
+    file: List[UploadFile] = File([])
+):
+    return await create_ticketall_service(
+        email,
+        name,
+        contact_number,
+        issue,
+        description,
+        location,
+        ticket_status_id,
+        priority_id,
+        label,
+        flag_del,
+        file
+    )
+
+#masterAreas
+@router.post("/areas/", tags = ["Master"])
+async def create_area_endpoint(area: AreaIn):
+    return await create_area_service(area.dict())
+
+@router.get("/areas", response_model=List[AreaResponse], tags = ["Master"])
+async def get_all_areas_endpoint():
+    return await get_all_areas_service()
+
+@router.put("/areas/{area_id}", tags=["Master"])
+async def update_area_endpoint(area_id: int, area_data: AreaUpdate):
+    return await update_area_service(area_id, area_data.dict())
+
+#masterLabels
+@router.get("/labels", response_model=list[LabelResponse], tags = ["Master"])
+async def get_labels_endpoint():
+    return await Label.all()
+
+@router.post("/labels", response_model=LabelResponse, tags = ["Master"])
+async def create_label_endpoint(label: LabelCreate):
+    new_label = await Label.create(**label.dict())
+    return new_label
+
+@router.put("/labels/{label_id}", response_model=LabelResponse, tags=["Master"])
+async def update_label_endpoint(label_id: int, label_data: LabelUpdate):
+    label = await Label.get_or_none(id=label_id)
+    if not label:
+        raise HTTPException(status_code=404, detail="Label not found")
+
+    label.name = label_data.name
+    await label.save()
+
+    return label
+
+#masterPriority
+@router.get("/priority-status", response_model=list[PriorityStatusResponse], tags = ["Master"])
+async def get_priority_status_endpoint():
+    return await PriorityStatus.all()
+
+@router.post("/priority-status", response_model=PriorityStatusResponse, tags = ["Master"])
+async def create_priority_status_endpoint(priority_status: PriorityStatusCreate):
+    new_priority_status = await PriorityStatus.create(**priority_status.dict())
+    return new_priority_status
+
+@router.put("/priority-status/{priority_status_id}", response_model=PriorityStatusResponse, tags=["Master"])
+async def update_priority_status_endpoint(priority_status_id: int, priority_status_data: PriorityStatusUpdate):
+    priority_status = await PriorityStatus.get_or_none(id=priority_status_id)
+    if not priority_status:
+        raise HTTPException(status_code=404, detail="PriorityStatus not found")
+
+    priority_status.name = priority_status_data.name
+    await priority_status.save()
+
+    return priority_status
+
+@router.get("/priority-status/{priority_status_id}", response_model=PriorityStatusResponse, tags=["Master"])
+async def get_priority_status_by_id(priority_status_id: int):
+    priority_status = await PriorityStatus.get_or_none(id=priority_status_id)
+    if not priority_status:
+        raise HTTPException(status_code=404, detail="PriorityStatus not found")
+
+    return priority_status
+
+#masterStatus
+@router.get("/status-tiket", response_model=list[KategoriTiketResponse], tags = ["Master"])
+async def get_kategori_tiket_endpoint():
+    return await KategoriTiket.all()
+
+@router.post("/status-tiket", response_model=KategoriTiketResponse, tags = ["Master"])
+async def create_kategori_tiket_endpoint(kategori_tiket: KategoriTiketCreate):
+    new_kategori_tiket = await KategoriTiket.create(**kategori_tiket.dict())
+    return new_kategori_tiket
+
+@router.get("/status-tiket/{kategori_tiket_id}", response_model=KategoriTiketResponse, tags=["Master"])
+async def get_kategori_tiket_by_id(kategori_tiket_id: int):
+    kategori = await KategoriTiket.get_or_none(id=kategori_tiket_id)
+    if not kategori:
+        raise HTTPException(status_code=404, detail="KategoriTiket not found")
+    return kategori
+
+@router.put("/status-tiket/{kategori_tiket_id}", response_model=KategoriTiketResponse, tags=["Master"])
+async def update_kategori_tiket_endpoint(kategori_tiket_id: int, kategori_data: KategoriTiketCreate):
+    kategori = await KategoriTiket.get_or_none(id=kategori_tiket_id)
+    if not kategori:
+        raise HTTPException(status_code=404, detail="KategoriTiket not found")
+
+    kategori.update_from_dict(kategori_data.dict())
+    await kategori.save()
+    return kategori
+
+#masterMainRoles
+@router.get("/main-roles", response_model=list[dict], tags = ["Master"])
+async def get_main_roles_endpoint():
+    return await Role.all().values()
+
+@router.post("/main-roles", response_model=dict, tags = ["Master"])
+async def create_main_role_endpoint(role_name: str):
+    role = await Role.create(role_name=role_name)
+    return role
+
+@router.get("/main-roles/{role_id}", response_model=dict, tags=["Master"])
+async def get_main_role_by_id(role_id: int):
+    role = await Role.get_or_none(id=role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    return {
+        "id": role.id,
+        "role_name": role.role_name
+    }
+
+@router.put("/main-roles/{role_id}", response_model=dict, tags=["Master"])
+async def update_main_role(role_id: int, role_name: str):
+    role = await Role.get_or_none(id=role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+
+    role.role_name = role_name
+    await role.save()
+    return {
+        "id": role.id,
+        "role_name": role.role_name
+    }
+
+#masterSubRoles
+@router.get("/sub-roles/{sub_role_id}", response_model=SubRoleOut, tags=["Master"])
+async def get_sub_role_by_id_master(sub_role_id: int):
+    sub_role = await SubRole.get_or_none(id=sub_role_id)
+    if not sub_role:
+        raise HTTPException(status_code=404, detail="Sub role not found")
+    return sub_role
+
+@router.post("/sub-roles", response_model=dict, tags = ["Master"])
+async def create_sub_role_endpoint(role_id: int, sub_role_name: str):
+    sub_role = await SubRole.create(role_id=role_id, sub_role_name=sub_role_name)
+    return sub_role
+
+@router.get("/sub-roles", response_model=list[SubRoleOut], tags=["Master"])
+async def get_all_sub_roles():
+    return await SubRole.all().prefetch_related("role")
+
+@router.get("/sub-roles/{sub_role_id}", response_model=SubRoleOut, tags=["Master"])
+async def get_sub_role_by_id(sub_role_id: int):
+    sub_role = await SubRole.get_or_none(id=sub_role_id).prefetch_related("role")
+    if not sub_role:
+        raise HTTPException(status_code=404, detail="Sub role not found")
+    return sub_role
+
+@router.put("/sub-roles/{sub_role_id}", response_model=dict, tags=["Master"])
+async def update_sub_role(sub_role_id: int, role_id: int, sub_role_name: str):
+    sub_role = await SubRole.get_or_none(id=sub_role_id)
+    if not sub_role:
+        raise HTTPException(status_code=404, detail="Sub role not found")
+
+    sub_role.role_id = role_id
+    sub_role.sub_role_name = sub_role_name
+    await sub_role.save()
+
+    return {
+        "id": sub_role.id,
+        "role_id": sub_role.role_id,
+        "sub_role_name": sub_role.sub_role_name
+    }
+
+#ROLE USER
+@router.post("/roles/", response_model=RoleResponse, tags=["Roles"])
+async def create_role(role: RoleCreate):
+    new_role = await Role.create(**role.dict())
+    return new_role
+
+@router.get("/roles/", response_model=List[RoleResponse], tags=["Roles"])
+async def get_roles():
+    return await Role.all()
+
+@router.get("/roles/{role_id}", response_model=RoleResponse, tags=["Roles"])
+async def get_role(role_id: int):
+    role = await Role.get_or_none(id=role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    return role
+
+@router.delete("/roles/{role_id}", tags=["Roles"])
+async def delete_role(role_id: int):
+    deleted_count = await Role.filter(id=role_id).delete()
+    if not deleted_count:
+        raise HTTPException(status_code=404, detail="Role not found")
+    return {"message": "Role deleted"}
+
+@router.post("/role-permissions/", tags=["Roles"])
+async def create_role_permission(permission: RolePermissionCreate):
+    role = await Role.get_or_none(id=permission.role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    role_permission = await RolePermission.create(**permission.dict())
+    return role_permission
+
+@router.post("/user-permissions/", tags=["Roles"])
+async def create_user_permission(permission: UserPermissionCreate):
+    user = await User.get_or_none(id=permission.user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    user_permission = await UserPermission.create(**permission.dict())
+    return user_permission
+

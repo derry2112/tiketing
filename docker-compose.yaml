@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  core:
+    build: .
+    container_name: tiketing_app
+    ports:
+      - "8001:8001"
+    volumes:
+      - .:/app
+      - ./logs:/var/log/tiketing
+    env_file:
+      - .env
+    networks:
+      - mynetwork
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  grafana-storage:
+  redis_data:
+
+networks:
+  mynetwork:
+    external: true

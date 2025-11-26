@@ -1,0 +1,154 @@
+from fastapi import Form
+from typing import List, Dict, Optional
+from pydantic import BaseModel, EmailStr
+from datetime import datetime
+from app.pydantic.timezone import BaseModelWithLocalTime
+
+class TicketCreateRequest:
+    def __init__(
+        self,
+        email: str = Form(...),
+        name: str = Form(...),
+        contact_number: str = Form(...),
+        issue: str = Form(...),
+        description: str = Form(...),
+        location: str = Form(...),
+        ticket_status_id: Optional[int] = Form(3),
+        priority_id: Optional[int] = Form(3),
+        label: Optional[int] = Form(3),
+        flag_del: bool = Form(False)
+    ):
+        self.email = email
+        self.name = name
+        self.contact_number = contact_number
+        self.issue = issue
+        self.description = description
+        self.location = location
+        self.ticket_status_id = ticket_status_id
+        self.priority_id = priority_id
+        self.label = label
+        self.flag_del = flag_del
+#class TicketCreateRequest(BaseModel):
+#    number_ticket: str
+#    email: EmailStr
+#    contact_number: str
+#    name: str
+#    description: str
+#    location: str
+#    attachment: Optional[str] = None
+#    priority_id: Optional[int] = 3
+#    ticket_status_id: Optional[int] = 3
+#    label: Optional[int] = 3
+#    flag_del: Optional[bool] = False
+
+    class Config:
+        from_attributes = True
+
+class AssignPicRequest(BaseModel):
+    user_id: int
+    task_details: Optional[str] = None
+    new_priority_id: Optional[int] = 3
+    label: int
+#    role: str
+
+class AssignMultiplePicsRequest(BaseModel):
+#    ticket_id: int
+    users_roles: List[AssignPicRequest]
+    new_priority_id: Optional[int] = None
+    new_label_id: int = None
+
+class CommentCreate(BaseModel):
+    user_id: int
+    comment: str
+
+class CommentResponse(BaseModel):
+    id: int
+    ticket_id: int
+    user_id: int
+    comment: str
+    created_at: datetime
+
+class CommentUpdate(BaseModel):
+    comment: str
+
+class ChatMessageCreate(BaseModel):
+    sender_id: int
+    receiver_id: int
+    message: str
+
+class ChatMessageResponse(BaseModel):
+    sender_id: int
+    receiver_id: int
+    message: str
+    created_at: str
+
+class TicketAttachmentOut(BaseModel):
+    id: int
+    file_url: str
+
+class LabelResponse(BaseModel):
+    id: int
+    name: str
+
+    class Config:
+        from_attributes = True
+
+class TicketLabelResponse(BaseModel):
+    id: int
+    label: LabelResponse
+
+    class Config:
+        from_attributes = True
+
+class AreaOut(BaseModel):
+    area_name: Optional[str]
+    kd_areas: Optional[str]
+    wilayah: Optional[str]
+    kd_wilayah: Optional[str]
+    kode: Optional[str]
+
+class PicOut(BaseModel):
+    id: int
+    name: Optional[str]
+    email: Optional[str]
+    role: Optional[str]
+    task_details: Optional[str]
+    ticket_number: Optional[str]
+    is_closed: Optional[bool]
+    areas: List[AreaOut]
+
+class TicketOut(BaseModel):
+    id: int
+    number_ticket: Optional[str]
+    name: Optional[str]
+    contact: Optional[str]
+    description: Optional[str]
+    location: Optional[str]
+    priority: Optional[str]
+    ticket_status: Optional[str]
+    labels: List[str]
+    pic: List[PicOut]
+    updated: Optional[datetime]
+    closed: Optional[datetime]
+
+class TicketResponse(BaseModel):
+    id: int
+    number_ticket: str
+    email: str
+    contact_number: str
+    name: str
+    description: str
+    location: str
+    created_at: datetime
+    updated_at: datetime
+    labels: List[TicketLabelResponse] = []
+
+    class Config:
+        from_attributes = True
+
+class PaginatedTicketResponse(BaseModel):
+    total_tickets: int
+    skip: int
+    limit: int
+    total_pages: int
+    tickets: List[TicketOut]

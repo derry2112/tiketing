@@ -1,0 +1,53 @@
+import os
+import glob
+import importlib
+from dotenv import load_dotenv
+from tortoise import Tortoise
+from app.core.logging import logger
+from tortoise.exceptions import ConfigurationError, OperationalError
+
+load_dotenv()
+
+API_KEY=os.getenv('API_KEY')
+
+AWS_ACCESS_KEY_ID=('AWS_ACCESS_KEY_ID')
+AWS_SECRET_ACCESS_KEY=('AWS_SECRET_ACCESS_KEY')
+AWS_REGION=('AWS_REGION')
+S3_BUCKET_NAME=os.getenv('S3_BUCKET_NAME')
+
+DATABASE_URL = f"postgres://{os.getenv('DB_USER')}:{os.getenv('DB_PASSWORD')}@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}"
+
+TORTOISE_ORM = {
+    "connections": {
+        "default": DATABASE_URL
+    },
+    "apps": {
+        "models": {
+            "models": [
+                'app.model.masterModel.itemModel',
+                'app.model.masterModel.kategoriModel',
+                'app.model.masterModel.priorityModel',
+                'app.model.masterModel.rolesModel',
+                'app.model.ticketsModel.ticketModel'
+            ],
+            "default_connection": "default",
+        }
+    },
+    "use_tz": True,
+    "timezone": "Asia/Jakarta"
+}
+
+async def init_db():
+    try:
+        logger.debug("TORTOISE_ORM configuration: %s", TORTOISE_ORM)
+        await Tortoise.init(config=TORTOISE_ORM)
+        logger.info("Database connection initialized successfully.")
+    except ConfigurationError as e:
+        logger.error("Configuration error occurred: %s", e)
+        raise
+    except OperationalError as e:
+        logger.error("Operational error occurred while connecting to the database: %s", e)
+        raise
+    except Exception as e:
+        logger.error("An unexpected error occurred: %s", e)
+        raise
